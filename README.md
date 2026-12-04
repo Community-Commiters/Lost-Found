@@ -1,48 +1,63 @@
-
 # Lost&Found bot - https://t.me/NewUULostFoundBot
 
-## FOR MacOS
+Current version: see [CHANGELOG.md](CHANGELOG.md).
 
-Copy bot.py and requirements.txt into your repo folder. Keep your existing .env file. Required entries:
+## Setup
+
+Copy `bot.py` and `requirements.txt` into your repo folder. Keep your existing
+`.env` file. Required entries:
 
 ```
 BOT_TOKEN=...
 CHANNEL_ID=@your_public_channel (or private numeric chat ID)
-ADMIN_USER_ID=your_telegram_user_id
+ADMIN_USER_IDS=111111,222222   (moderators; the old ADMIN_USER_ID still works)
 ```
-Activate your virtual environment and install dependencies:
+
+Optional entries: `TIMEZONE` (default `Asia/Tashkent`), `PUBLISH_START_HOUR`
+(default `9`), `PUBLISH_END_HOUR` (default `22`).
+
+### macOS and Linux
+
 ```
 cd lost-found-bot
 source .venv/bin/activate
 python -m pip install -r requirements.txt
 ```
-Stop the currently running bot with CMD+C, then run:
-```
-python bot.py
-```
 
-The bot creates lost_found.db automatically in the same folder.
+### Windows
 
-## FOR Windows and Linux
-
-Copy bot.py and requirements.txt into your existing lost-found-bot folder. Keep your existing .env file. Required entries:
-
-```
-BOT_TOKEN=...
-CHANNEL_ID=@your_public_channel (or private numeric chat ID)
-ADMIN_USER_ID=your_telegram_user_id
-```
-Activate your virtual environment and install dependencies:
 ```
 cd lost-found-bot
-source .venv/bin/activate
+.venv\Scripts\activate
 python -m pip install -r requirements.txt
 ```
-Stop the currently running bot with Ctrl+C, then run:
+
+Stop the running bot with Ctrl+C,
+then run:
+
 ```
 python bot.py
 ```
 
-The bot creates lost_found.db automatically in the same folder.
+The bot creates `lost_found.db` automatically in the same folder.
 
-For testing the posting announcements through Telegram bot read the "Lost&Found Telegram Bot — User Guide.pdf" in repo folder
+## Commands
+
+| Command | Who | What it does |
+| --- | --- | --- |
+| `/start` | everyone | Welcome message and main menu |
+| `/found`, `/lost` | everyone | Start a FOUND or LOST report |
+| `/cancel` | everyone | Cancel the current report or reply |
+| `/pending` | moderators | Reports waiting for review, scheduled, or failed |
+| `/remove <report number> [reason]` | moderators | Delete a published post and notify the reporter |
+| `/claims <report number>` | moderators | Show the claim history of a report |
+
+## Tests
+
+```
+python -m pip install -r requirements-dev.txt
+python -m pytest
+```
+
+For testing the announcements through Telegram, read
+"Lost&Found Telegram Bot — User Guide.pdf" in the repo folder.
