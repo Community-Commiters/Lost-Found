@@ -128,7 +128,9 @@ async def test_full_lost_flow_with_other_location_and_phone(h, alice):
     await h.text(alice, "+998 90 123 45 67")
     preview = h.bot.texts_to(alice.id)[-1]
     assert "#LOST" in preview and "📍 Probably lost at: Bus stop" in preview
-    assert "📞 Contact: +998 90 123 45 67" in preview
+    channel_part = preview.split("———")[0]
+    assert "+998" not in channel_part  # NFR-02: not in the channel post
+    assert "Your contact (+998 90 123 45 67) is not shown in the channel" in preview
 
     await h.press(alice, bot.CB_PUBLISH)
     row = bot.fetch_report(1)
@@ -168,11 +170,12 @@ async def test_contact_without_username_falls_back(h):
     await h.press(nameless, "contact:bot")
     flow = h.flow(nameless)
     assert (flow.contact_type, flow.contact_value, flow.step) == ("bot", None, Step.PREVIEW)
-    assert "Use the “I think this is mine” button below." in h.bot.texts_to(5)[-1]
+    assert "People will contact you through the bot" in h.bot.texts_to(5)[-1]
 
 
 async def test_found_phone_prompt_mentions_owner(h, alice):
     await h.command(alice, bot.start_found)
+    h.flow(alice).step = Step.CONTACT
     q = await h.press(alice, "contact:phone")
     assert "share with the owner" in q.message.last
 
@@ -234,8 +237,10 @@ async def test_buttons_after_session_expired(h, alice):
 
 async def test_out_of_range_indexes_are_rejected(h, alice):
     await h.command(alice, bot.start_found)
+    h.flow(alice).step = Step.LOCATION
     q = await h.press(alice, "location:99")
     assert q.message.last == "Invalid location selection."
+    h.flow(alice).step = Step.HANDOFF
     q = await h.press(alice, "handoff:99")
     assert q.message.last == "Invalid selection."
 
@@ -312,8 +317,9 @@ async def test_unexpected_contact_choice_is_ignored(h, alice):
     from tests.conftest import FakeMessage, FakeQuery
 
     await h.command(alice, bot.start_found)
+    h.flow(alice).step = Step.CONTACT
     message = FakeMessage(chat_id=alice.id)
     query = FakeQuery("contact:fax", alice, message)
     update = SimpleNamespace(effective_message=message, callback_query=query)
     await bot.on_contact_chosen(update, h.context(alice, re.match(r"contact:(\w+)", "contact:fax")))
-    assert h.flow(alice).step is Step.PHOTO and message.replies == []
+    assert h.flow(alice).step is Step.CONTACT and message.replies == []

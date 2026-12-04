@@ -36,6 +36,8 @@ Start the bot with:
 python run_bot.py
 ```
 
+(`python bot.py` starts the same bot.)
+
 The bot creates `lost_found.db` automatically in the same folder.
 
 ## Commands
