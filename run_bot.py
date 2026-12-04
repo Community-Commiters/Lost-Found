@@ -1,6 +1,7 @@
-"""Entry point for the Lost & Found bot, including /myreports."""
+"""Entry point for the Lost & Found bot and its public commands."""
 
 import bot
+from location_search import callback_route, search_command
 from myreports import myreports_command
 from telegram.ext import (
     Application,
@@ -24,9 +25,12 @@ def main() -> None:
     app.add_handler(CommandHandler("remove", bot.remove_command))
     app.add_handler(CommandHandler("claims", bot.claims_command))
     app.add_handler(CommandHandler("myreports", myreports_command))
+    app.add_handler(CommandHandler("search", search_command))
 
     for pattern, callback in bot.CALLBACK_ROUTES:
         app.add_handler(CallbackQueryHandler(callback, pattern=pattern))
+    pattern, callback = callback_route()
+    app.add_handler(CallbackQueryHandler(callback, pattern=pattern))
     app.add_handler(CallbackQueryHandler(bot.on_unknown_button))
     app.add_handler(MessageHandler(filters.PHOTO, bot.handle_photo))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, bot.handle_text))
@@ -49,7 +53,7 @@ def main() -> None:
             "(the publishing schedule still applies)."
         )
 
-    print(f"Lost & Found bot v1.2.0 is running...")
+    print("Lost & Found bot v1.3.0 is running...")
     app.run_polling()
 
 
