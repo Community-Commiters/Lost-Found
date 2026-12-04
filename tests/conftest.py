@@ -68,6 +68,9 @@ class FakeBot:
     async def send_photo(self, **kwargs):
         return await self._record("send_photo", kwargs)
 
+    async def delete_message(self, **kwargs):
+        return await self._record("delete_message", kwargs)
+
     def to(self, chat_id):
         return [c for c in self.calls if c.chat_id == chat_id]
 
