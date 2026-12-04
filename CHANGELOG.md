@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-12-04
+
+### Added
+
+- People who have submitted a report can now use `/myreports` in a private chat
+  to check the status of their ten most recent reports, from moderator review
+  through publication or removal. The list is private and does not include
+  contact details.
+
 ## [1.1.0] - 2026-12-04
 
 ### Added
@@ -42,8 +51,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Once a report is removed, its "I think this is mine" / "I found this item"
   buttons stop working immediately, even if Telegram refuses to delete the
   channel message.
-- `README.md`: Windows instructions used the macOS/Linux
-  `source .venv/bin/activate` command; they now use `.venv\Scripts\activate`.
+- `README.md`: Windows instructions now use `.venv\Scripts\activate`.
 
 ## [1.0.0] - 2026-12-04
 
@@ -51,30 +59,16 @@ First release of the `python-telegram-bot` version of the Lost&Found bot.
 
 ### Added
 
-- Step-by-step FOUND report (photo, description, location, hand-off, contact,
-  preview) and shorter LOST report, with `/found`, `/lost`, `/start` and
-  `/cancel`, a reply keyboard, and inline buttons.
-- List of campus locations, hand-off options (Student Affairs, security,
-  library staff, left in place, other) and three contact options (Telegram
-  username, phone number, contact through the bot).
-- Moderation: every report is reviewed before publication. Moderators
-  approve, reject with an optional reason, or retry a failed publication.
-  `ADMIN_USER_IDS` accepts several moderators; the old `ADMIN_USER_ID` still
-  works. Without moderators, reports are approved automatically.
-- `/pending` moderator command listing reports waiting for review, scheduled
-  and failed.
-- Publishing schedule (NFR-01): reports go out between 09:00 and 22:00 in the
-  configured `TIMEZONE`, otherwise at 09:00 the next morning. A scheduler runs
-  every minute and reminds moderators 30 minutes before the two-hour deadline.
-- Private claim flow: "I think this is mine" on FOUND posts and "I found this
-  item" on LOST posts. The poster approves or declines before any contact
-  detail is shared (NFR-02), and moderators are told about every claim.
-- SQLite storage (`lost_found.db`) that upgrades databases created by older
-  versions of the bot.
-- Protection against duplicate submissions and double publication, and
-  handling of unreachable users and long announcements.
-- Automated test suite (`pytest`).
+- Step-by-step FOUND and LOST reporting, with photos, locations, contact
+  options, a preview, and `/found`, `/lost`, `/start` and `/cancel` commands.
+- Moderator review before publication, scheduled publishing, failure retries,
+  and the `/pending` command.
+- Private claim conversations. The person who posted a report approves or
+  declines before their contact details are shared.
+- SQLite storage that upgrades databases created by older bot versions, plus
+  an automated pytest suite.
 
-[Unreleased]: https://github.com/<your-org>/lost-found-bot/compare/v1.1.0...HEAD
-[1.1.0]: https://github.com/<your-org>/lost-found-bot/compare/v1.0.0...v1.1.0
-[1.0.0]: https://github.com/<your-org>/lost-found-bot/releases/tag/v1.0.0
+[Unreleased]: https://github.com/Community-Commiters/Lost-Found/compare/v1.2.0...HEAD
+[1.2.0]: https://github.com/Community-Commiters/Lost-Found/compare/v1.1.0...v1.2.0
+[1.1.0]: https://github.com/Community-Commiters/Lost-Found/compare/v1.0.0...v1.1.0
+[1.0.0]: https://github.com/Community-Commiters/Lost-Found/releases/tag/v1.0.0

@@ -4,8 +4,8 @@ Current version: see [CHANGELOG.md](CHANGELOG.md).
 
 ## Setup
 
-Copy `bot.py` and `requirements.txt` into your repo folder. Keep your existing
-`.env` file. Required entries:
+Copy `bot.py`, `run_bot.py`, `myreports.py` and `requirements.txt` into your repo
+folder. Keep your existing `.env` file. Required entries:
 
 ```
 BOT_TOKEN=...
@@ -32,11 +32,10 @@ cd lost-found-bot
 python -m pip install -r requirements.txt
 ```
 
-Stop the running bot with Ctrl+C,
-then run:
+Start the bot with:
 
 ```
-python bot.py
+python run_bot.py
 ```
 
 The bot creates `lost_found.db` automatically in the same folder.
@@ -47,6 +46,7 @@ The bot creates `lost_found.db` automatically in the same folder.
 | --- | --- | --- |
 | `/start` | everyone | Welcome message and main menu |
 | `/found`, `/lost` | everyone | Start a FOUND or LOST report |
+| `/myreports` | everyone (private chat) | Check the status of your ten most recent reports |
 | `/cancel` | everyone | Cancel the current report or reply |
 | `/pending` | moderators | Reports waiting for review, scheduled, or failed |
 | `/remove <report number> [reason]` | moderators | Delete a published post and notify the reporter |
