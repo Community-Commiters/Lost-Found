@@ -44,7 +44,7 @@ from telegram.ext import (
 
 load_dotenv()
 
-__version__ = "1.1.0"  # Keep in sync with CHANGELOG.md.
+__version__ = "1.3.0"  # Keep in sync with CHANGELOG.md.
 
 
 def require_env(name: str) -> str:
@@ -984,6 +984,23 @@ async def require_flow(update: Update, context) -> Optional[ReportFlow]:
 # Commands
 # ---------------------------------------------------------
 
+async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Show users how to use the Lost & Found bot."""
+
+    help_text = (
+        "🎓 University Lost & Found\n\n"
+        "Available commands:\n\n"
+        "/start - Open the main menu\n"
+        "/found - Report a found item\n"
+        "/lost - Report a lost item\n"
+        "/myreports - View your reports\n"
+        "/cancel - Cancel the current action\n"
+        "/help - Show this message\n\n"
+        "Your contact details are shared only "
+        "after the report owner approves a claim."
+    )
+
+    await update.effective_message.reply_text(help_text)
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     # Do not bring the menu back in the middle of an active report.
