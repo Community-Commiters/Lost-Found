@@ -40,7 +40,7 @@ def test_search_results_include_both_report_kinds_and_hide_contact():
     assert "2nd floor" in result
     assert "near desk" in result
     assert "@private" not in result
-    assert "+998901234567" not not in result
+    assert "+998901234567" not in result
 
 
 def test_search_reports_no_matches_for_location():
