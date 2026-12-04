@@ -45,7 +45,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `README.md`: Windows instructions used the macOS/Linux
   `source .venv/bin/activate` command; they now use `.venv\Scripts\activate`.
 
-## [1.0.0] - YYYY-MM-DD
+## [1.0.0] - 2026-12-04
 
 First release of the `python-telegram-bot` version of the Lost&Found bot.
 
