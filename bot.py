@@ -44,6 +44,8 @@ from telegram.ext import (
 
 load_dotenv()
 
+__version__ = "1.1.0"  # Keep in sync with CHANGELOG.md.
+
 
 def require_env(name: str) -> str:
     value = os.getenv(name)
@@ -115,12 +117,16 @@ KIND_LOST = "LOST"
 #        |                          |
 #        v                          v
 #     rejected                    failed --(moderator Retry)--> scheduled
+#
+# A posted report can later be taken down by a moderator with /remove:
+#   posted --(/remove)--> removed
 REPORT_PENDING_REVIEW = "pending_review"
 REPORT_SCHEDULED = "scheduled"
 REPORT_PUBLISHING = "publishing"
 REPORT_POSTED = "posted"
 REPORT_FAILED = "failed"
 REPORT_REJECTED = "rejected"
+REPORT_REMOVED = "removed"  # Taken down from the channel by a moderator.
 
 # Claim types (what the responder wants to do)
 CLAIM_GOT_ITEM = "got_item"
@@ -640,6 +646,14 @@ def fetch_claim_with_report(claim_id: int):
                 "SELECT * FROM reports WHERE id = ?", (claim["report_id"],)
             ).fetchone()
     return claim, report
+
+
+def fetch_claims_for_report(report_id: int) -> list:
+    """All claims made on one report, oldest first (claim history, NFR-07)."""
+    with db_session() as db:
+        return db.execute(
+            "SELECT * FROM claims WHERE report_id = ? ORDER BY id", (report_id,)
+        ).fetchall()
 
 
 def report_kind(report: sqlite3.Row) -> str:
@@ -1691,6 +1705,131 @@ async def pending_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
 
 
+def parse_report_id_arg(context) -> Optional[int]:
+    """Read the report number from "/command <number> ..." or return None."""
+    args = getattr(context, "args", None) or []
+    if not args:
+        return None
+    raw = args[0].lstrip("#")
+    return int(raw) if raw.isdigit() else None
+
+
+async def remove_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """/remove <report id> [reason] (moderators): take a published post down."""
+    message = update.effective_message
+    moderator = update.effective_user
+    if not is_moderator(moderator):
+        await message.reply_text("This command is for moderators only.")
+        return
+
+    report_id = parse_report_id_arg(context)
+    if report_id is None:
+        await message.reply_text(
+            "Usage: /remove <report number> [reason]\n"
+            "Example: /remove 12 duplicate post"
+        )
+        return
+
+    report = fetch_report(report_id)
+    if not report:
+        await message.reply_text(f"Report #{report_id} does not exist.")
+        return
+    if report["status"] != REPORT_POSTED:
+        await message.reply_text(
+            f"Report #{report_id} is not published (status: {report['status']}). "
+            "Only published reports can be removed."
+        )
+        return
+
+    reason = " ".join(context.args[1:]).strip() or None
+    removed = change_report_status(
+        report_id,
+        REPORT_POSTED,
+        REPORT_REMOVED,
+        moderated_by=moderator.id,
+        moderated_at=to_db_time(now_local()),
+        reject_reason=reason,
+    )
+    if not removed:
+        await message.reply_text(f"Report #{report_id} was already handled by someone else.")
+        return
+
+    # The report is already marked removed, so its buttons stop working even
+    # if Telegram refuses to delete the channel message below.
+    channel_note = "The channel post was deleted."
+    try:
+        await context.bot.delete_message(
+            chat_id=CHANNEL_ID, message_id=report["channel_message_id"]
+        )
+    except TelegramError:
+        logger.exception("Could not delete channel post of report %s", report_id)
+        channel_note = (
+            "⚠️ I could not delete the channel post. Delete it by hand; "
+            "its buttons no longer work."
+        )
+    await message.reply_text(f"🗑 Report #{report_id} removed. {channel_note}")
+
+    text = (
+        f"Your #{report_kind(report)} report #{report_id} was removed from the "
+        "channel by the moderators."
+    )
+    if reason:
+        text += f"\n\nReason: {reason}"
+    await safe_send_message(context, report["user_id"], text)
+
+
+def format_claim_history(report: sqlite3.Row, claims: Sequence[sqlite3.Row]) -> list:
+    """Build the text lines of /claims; one block per claim."""
+    lines = [
+        f"📜 Claim history for #{report_kind(report)} report #{report['id']} "
+        f"({report['status']}): {report['description']}",
+        f"Posted by: {report['username'] or 'no username'} (ID {report['user_id']})",
+    ]
+    if not claims:
+        lines.append("\nNo one has responded to this report yet.")
+        return lines
+    for claim in claims:
+        detail = (claim["detail"] or "").strip()
+        if len(detail) > 200:
+            detail = detail[:200].rstrip() + "…"
+        lines.append(
+            f"\nClaim #{claim['id']} — {claim['status']}\n"
+            f"Responder: {claim['claimant_username'] or 'no username'} "
+            f"(ID {claim['claimant_id']})\n"
+            f"Response: {describe_response(report_kind(report), claim['claim_type'])}\n"
+            f"Created: {claim['created_at']}\n"
+            f"Details: {detail}"
+        )
+    return lines
+
+
+async def claims_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """/claims <report id> (moderators): who responded and what was decided."""
+    message = update.effective_message
+    if not is_moderator(update.effective_user):
+        await message.reply_text("This command is for moderators only.")
+        return
+
+    report_id = parse_report_id_arg(context)
+    if report_id is None:
+        await message.reply_text("Usage: /claims <report number>")
+        return
+
+    report = fetch_report(report_id)
+    if not report:
+        await message.reply_text(f"Report #{report_id} does not exist.")
+        return
+
+    # Telegram messages are limited to 4096 characters: send in chunks.
+    chunk = ""
+    for line in format_claim_history(report, fetch_claims_for_report(report_id)):
+        if chunk and len(chunk) + len(line) + 1 > 3500:
+            await message.reply_text(chunk)
+            chunk = ""
+        chunk = f"{chunk}\n{line}" if chunk else line
+    await message.reply_text(chunk)
+
+
 # ---------------------------------------------------------
 # Publishing (on approval, or from the scheduler)
 # ---------------------------------------------------------
@@ -2130,6 +2269,8 @@ def main() -> None:
     app.add_handler(CommandHandler("lost", start_lost))
     app.add_handler(CommandHandler("cancel", cancel))
     app.add_handler(CommandHandler("pending", pending_command))
+    app.add_handler(CommandHandler("remove", remove_command))
+    app.add_handler(CommandHandler("claims", claims_command))
 
     for pattern, callback in CALLBACK_ROUTES:
         app.add_handler(CallbackQueryHandler(callback, pattern=pattern))
@@ -2156,7 +2297,7 @@ def main() -> None:
             "(the publishing schedule still applies)."
         )
 
-    print("Lost & Found bot is running...")
+    print(f"Lost & Found bot v{__version__} is running...")
     app.run_polling()
 
 
