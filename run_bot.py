@@ -17,6 +17,7 @@ def main() -> None:
     app = Application.builder().token(bot.BOT_TOKEN).build()
 
     app.add_handler(CommandHandler("start", bot.start))
+    app.add_handler(CommandHandler("help", bot.help_command))
     app.add_handler(CommandHandler("found", bot.start_found))
     app.add_handler(CommandHandler("lost", bot.start_lost))
     app.add_handler(CommandHandler("cancel", bot.cancel))
