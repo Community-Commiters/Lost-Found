@@ -7,6 +7,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.1] - 2026-12-04
+
+### Fixed
+
+- Channel posts no longer show the poster's Telegram username or phone
+  number (NFR-02, FR-05). The contact line now says to reply through the
+  bot. The contact is still saved, and the bot sends it only to someone the
+  poster approves. The preview tells the poster this, and the phone-number
+  prompt no longer says the number will be published.
+- Buttons from an earlier question no longer change a report at a later
+  step. Before, tapping an old location button while typing a phone number
+  saved the number as the place, and tapping a hand-off button during a LOST
+  report skipped the location and photo questions. The bot now answers that
+  the button is no longer active.
+- `bot.__version__` was still `1.1.0` in the 1.2.0 release, and `run_bot.py`
+  printed a hard-coded version. Both now use `bot.__version__`, and a test
+  checks that it matches the latest entry in this file.
+- `python bot.py` started the bot without `/myreports`. All commands are now
+  registered in `bot.main()`, and `run_bot.py` calls it, so both commands
+  start the same bot.
+- The version links at the bottom of this file pointed to `v1.x.x` tags,
+  but the repository's tags have no `v` prefix (`1.1.0`, `1.2.0`).
+
 ## [1.2.0] - 2026-12-04
 
 ### Added
@@ -68,7 +91,7 @@ First release of the `python-telegram-bot` version of the Lost&Found bot.
 - SQLite storage that upgrades databases created by older bot versions, plus
   an automated pytest suite.
 
-[Unreleased]: https://github.com/Community-Commiters/Lost-Found/compare/v1.2.0...HEAD
-[1.2.0]: https://github.com/Community-Commiters/Lost-Found/compare/v1.1.0...v1.2.0
-[1.1.0]: https://github.com/Community-Commiters/Lost-Found/compare/v1.0.0...v1.1.0
-[1.0.0]: https://github.com/Community-Commiters/Lost-Found/releases/tag/v1.0.0
+[Unreleased]: https://github.com/Community-Commiters/Lost-Found/compare/1.2.1...HEAD
+[1.2.1]: https://github.com/Community-Commiters/Lost-Found/compare/1.2.0...1.2.1
+[1.2.0]: https://github.com/Community-Commiters/Lost-Found/compare/1.1.0...1.2.0
+[1.1.0]: https://github.com/Community-Commiters/Lost-Found/releases/tag/1.1.0

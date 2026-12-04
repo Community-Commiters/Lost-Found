@@ -44,7 +44,7 @@ from telegram.ext import (
 
 load_dotenv()
 
-__version__ = "1.1.0"  # Keep in sync with CHANGELOG.md.
+__version__ = "1.2.1"  # Keep in sync with CHANGELOG.md (checked by the tests).
 
 
 def require_env(name: str) -> str:
@@ -211,6 +211,10 @@ CONTACT_ADMIN_HINT = (
 )
 LOCATION_DETAIL_EXAMPLE = (
     "(for example, UCA 204 near last row tables or near window)."
+)
+STALE_BUTTON_TEXT = (
+    "That button belongs to an earlier question and is no longer active. "
+    "Please answer the latest question, or use /cancel to start over."
 )
 HANDOFF_DETAIL_PROMPT = (
     "Please clearly write the details of place you left or person handed in "
@@ -823,12 +827,27 @@ def format_handoff(flow: ReportFlow) -> str:
 
 
 def format_contact(flow: ReportFlow) -> str:
-    if flow.contact_type in {CONTACT_TELEGRAM, CONTACT_PHONE}:
-        return flow.contact_value or "Contact details were not provided."
+    """The public contact line of a channel post.
 
-    if flow.is_lost:
-        return "Use the “I found this item” button below."
-    return "Use the “I think this is mine” button below."
+    Personal contact details are never published (NFR-02, FR-05): people
+    respond through the bot, and the poster's saved contact is shared only
+    with someone they approve (see build_contact_label).
+    """
+    button_text = "I found this item" if flow.is_lost else "I think this is mine"
+    return f"through the bot — press “{button_text}” below"
+
+
+def private_contact_note(flow: ReportFlow) -> str:
+    """Tell the poster, in the preview, what happens to their contact."""
+    if flow.contact_type in {CONTACT_TELEGRAM, CONTACT_PHONE} and flow.contact_value:
+        return (
+            f"🔒 Your contact ({flow.contact_value}) is not shown in the channel. "
+            "It is shared only with people you approve."
+        )
+    return (
+        "🔒 People will contact you through the bot. Nothing is shared "
+        "unless you approve."
+    )
 
 
 def make_announcement(flow: ReportFlow, reported_at: Optional[str] = None) -> str:
@@ -951,6 +970,7 @@ async def show_preview(chat_id, context, flow: ReportFlow) -> None:
         "Please check the details before submitting.\n\n"
         f"{make_announcement(flow)}\n\n"
         "———\n"
+        f"{private_contact_note(flow)}\n\n"
         "A moderator reviews every report before it is posted. Reports are "
         f"published between {publish_window_text()}; reports submitted later "
         "appear the next morning."
@@ -977,6 +997,20 @@ async def require_flow(update: Update, context) -> Optional[ReportFlow]:
     flow = get_flow(context)
     if not flow:
         await update.effective_message.reply_text(SESSION_EXPIRED_TEXT)
+    return flow
+
+
+async def require_step(update: Update, context, *steps: Step) -> Optional[ReportFlow]:
+    """Like require_flow, but only while the flow is at one of `steps`.
+
+    Buttons from earlier questions stay in the chat. Without this check,
+    tapping one later would overwrite an answer and move the report back
+    (for example, a phone number typed next would be saved as the place).
+    """
+    flow = await require_flow(update, context)
+    if flow and flow.step not in steps:
+        await update.effective_message.reply_text(STALE_BUTTON_TEXT)
+        return None
     return flow
 
 
@@ -1213,7 +1247,7 @@ async def on_location_chosen(update: Update, context: ContextTypes.DEFAULT_TYPE)
     query = update.callback_query
     await query.answer()
 
-    flow = await require_flow(update, context)
+    flow = await require_step(update, context, Step.LOCATION, Step.LOCATION_DETAIL)
     if not flow:
         return
 
@@ -1252,7 +1286,8 @@ async def on_handoff_chosen(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query
     await query.answer()
 
-    flow = await require_flow(update, context)
+    # LOST reports have no hand-off question, so their flow never reaches these steps.
+    flow = await require_step(update, context, Step.HANDOFF, Step.HANDOFF_DETAIL)
     if not flow:
         return
 
@@ -1281,7 +1316,11 @@ async def on_contact_chosen(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query
     await query.answer()
 
-    flow = await require_flow(update, context)
+    # The contact can still be changed from the phone prompt or the preview.
+    flow = await require_step(
+        update, context,
+        Step.CONTACT, Step.CONTACT_FALLBACK, Step.PHONE, Step.PREVIEW,
+    )
     if not flow:
         return
 
@@ -1309,7 +1348,8 @@ async def on_contact_chosen(update: Update, context: ContextTypes.DEFAULT_TYPE):
         audience = "the person who finds your item" if flow.is_lost else "the owner"
         await query.message.reply_text(
             f"Please enter the phone number you want to share with {audience}.\n\n"
-            "Only enter a number you are comfortable publishing in the announcement."
+            "It is not shown in the channel. It is shared only with someone "
+            "you approve after they respond through the bot."
         )
 
     elif choice == CONTACT_BOT:
@@ -2271,6 +2311,13 @@ def main() -> None:
     app.add_handler(CommandHandler("pending", pending_command))
     app.add_handler(CommandHandler("remove", remove_command))
     app.add_handler(CommandHandler("claims", claims_command))
+
+    # /myreports lives in its own module, which imports this one, so it is
+    # imported here. `python bot.py` and `python run_bot.py` then register the
+    # same commands.
+    from myreports import myreports_command
+
+    app.add_handler(CommandHandler("myreports", myreports_command))
 
     for pattern, callback in CALLBACK_ROUTES:
         app.add_handler(CallbackQueryHandler(callback, pattern=pattern))
