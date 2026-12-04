@@ -181,12 +181,24 @@ def test_format_handoff_variants():
     assert bot.format_handoff(make_flow(handoff="Library staff", handoff_detail=None)) == "Library staff"
 
 
-def test_format_contact_variants():
-    assert bot.format_contact(make_flow()) == "@alice"
-    assert bot.format_contact(make_flow(contact_type=bot.CONTACT_PHONE, contact_value="+998 90 000")) == "+998 90 000"
-    assert bot.format_contact(make_flow(contact_value=None)) == "Contact details were not provided."
-    assert "I think this is mine" in bot.format_contact(make_flow(contact_type=bot.CONTACT_BOT))
-    assert "I found this item" in bot.format_contact(make_flow(bot.KIND_LOST, contact_type=bot.CONTACT_BOT))
+def test_format_contact_never_contains_personal_details():
+    # NFR-02: the channel post only points to the bot, whatever was chosen.
+    for flow in (
+        make_flow(),
+        make_flow(contact_type=bot.CONTACT_PHONE, contact_value="+998 90 000"),
+        make_flow(contact_value=None),
+        make_flow(contact_type=bot.CONTACT_BOT, contact_value=None),
+    ):
+        text = bot.format_contact(flow)
+        assert "@alice" not in text and "+998" not in text
+        assert "I think this is mine" in text
+    assert "I found this item" in bot.format_contact(make_flow(bot.KIND_LOST))
+
+
+def test_private_contact_note():
+    assert "(@alice) is not shown in the channel" in bot.private_contact_note(make_flow())
+    note = bot.private_contact_note(make_flow(contact_type=bot.CONTACT_BOT, contact_value=None))
+    assert "through the bot" in note
 
 
 def test_make_announcement_found():
