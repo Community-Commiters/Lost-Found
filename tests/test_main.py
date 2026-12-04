@@ -47,7 +47,7 @@ def test_main_registers_every_handler_and_the_scheduler(monkeypatch):
 
     assert tokens == [bot.BOT_TOKEN]
     commands = sorted(c for h in app.handlers if isinstance(h, CommandHandler) for c in h.commands)
-    assert commands == ["cancel", "found", "lost", "pending", "start"]
+    assert commands == ["cancel", "claims", "found", "lost", "pending", "remove", "start"]
     callbacks = [h for h in app.handlers if isinstance(h, CallbackQueryHandler)]
     assert len(callbacks) == len(bot.CALLBACK_ROUTES) + 1  # + unknown-button fallback
     assert callbacks[-1].callback is bot.on_unknown_button
