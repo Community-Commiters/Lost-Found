@@ -53,6 +53,39 @@ def test_init_db_upgrades_a_legacy_database(tmp_path, monkeypatch):
     assert row["status"] == bot.REPORT_PENDING_REVIEW
 
 
+def test_legacy_duplicate_claims_are_preserved_but_cannot_be_added_again(
+    tmp_path, monkeypatch
+):
+    path = tmp_path / "duplicate-claims.db"
+    monkeypatch.setattr(bot, "DATABASE_FILE", str(path))
+    with sqlite3.connect(path) as conn:
+        conn.execute(
+            "CREATE TABLE reports (id INTEGER PRIMARY KEY, title TEXT NOT NULL, "
+            "location TEXT NOT NULL, extra_count INTEGER NOT NULL, "
+            "legacy_note TEXT NOT NULL, contact_info TEXT NOT NULL)"
+        )
+        conn.execute(
+            "CREATE TABLE claims (id INTEGER PRIMARY KEY, report_id INTEGER NOT NULL, "
+            "claimant_id INTEGER NOT NULL, claimant_username TEXT, detail TEXT NOT NULL, "
+            "created_at TEXT NOT NULL)"
+        )
+        conn.execute(
+            "INSERT INTO claims (report_id, claimant_id, detail, created_at) "
+            "VALUES (1, 2, 'old detail', '2026-11-20T12:00:00')"
+        )
+        conn.execute(
+            "INSERT INTO claims (report_id, claimant_id, detail, created_at) "
+            "VALUES (1, 2, 'old detail', '2026-11-20T12:00:00')"
+        )
+
+    bot.init_db()
+    with bot.db_session() as db:
+        assert db.execute("SELECT COUNT(*) FROM claims").fetchone()[0] == 2
+
+    with pytest.raises(bot.DuplicateClaim):
+        bot.save_claim(1, make_user(2), "new detail", bot.CLAIM_GOT_ITEM)
+
+
 def test_insert_row_none_into_required_column_becomes_empty_string():
     with bot.db_session() as db:
         db.execute("CREATE TABLE t (id INTEGER PRIMARY KEY, a TEXT NOT NULL, b TEXT)")
@@ -140,6 +173,21 @@ def test_claims_round_trip():
     assert claim["poster_message_id"] == 55
     assert claim["status"] == bot.CLAIM_APPROVED
     assert report["id"] == report_id
+
+
+def test_claim_database_constraint_prevents_second_claim_for_report():
+    report_id = save(status=bot.REPORT_POSTED)
+    with bot.db_session() as db:
+        unique_indexes = [
+            row["name"]
+            for row in db.execute("PRAGMA index_list(claims)")
+            if row["unique"]
+        ]
+    assert "idx_claims_report_claimant" in unique_indexes
+
+    bot.save_claim(report_id, make_user(2), "blue sticker", bot.CLAIM_GOT_ITEM)
+    with pytest.raises(bot.DuplicateClaim):
+        bot.save_claim(report_id, make_user(2), "another detail", bot.CLAIM_GOT_ITEM)
 
 
 def test_fetch_claim_with_report_missing_rows():

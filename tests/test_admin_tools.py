@@ -124,8 +124,14 @@ async def test_claims_for_report_without_claims(h, mod):
 
 async def test_claims_lists_history_in_order(h, mod):
     report_id = save(status=bot.REPORT_POSTED)
-    first = bot.save_claim(report_id, make_user(2, "bob"), "red scratch", bot.CLAIM_GOT_ITEM)
-    second = bot.save_claim(report_id, make_user(3, None), "x" * 300, bot.CLAIM_CONTACT_POSTER)
+    first = bot.save_claim(
+        report_id, make_user(2, "bob"), "red scratch", bot.CLAIM_GOT_ITEM,
+        enforce_limits=False,
+    )
+    second = bot.save_claim(
+        report_id, make_user(3, None), "x" * 300, bot.CLAIM_CONTACT_POSTER,
+        enforce_limits=False,
+    )
     bot.set_claim_status(first, bot.CLAIM_APPROVED)
 
     msg = await run(h, mod, bot.claims_command, str(report_id))
@@ -141,7 +147,10 @@ async def test_claims_lists_history_in_order(h, mod):
 async def test_claims_splits_long_history_into_several_messages(h, mod):
     report_id = save(status=bot.REPORT_POSTED)
     for n in range(30):
-        bot.save_claim(report_id, make_user(10 + n, f"user{n}"), "d" * 200, bot.CLAIM_GOT_ITEM)
+        bot.save_claim(
+            report_id, make_user(10 + n, f"user{n}"), "d" * 200,
+            bot.CLAIM_GOT_ITEM, enforce_limits=False,
+        )
     msg = await run(h, mod, bot.claims_command, str(report_id))
     assert len(msg.replies) > 1
     assert all(len(r.text) <= 4096 for r in msg.replies)
@@ -149,8 +158,8 @@ async def test_claims_splits_long_history_into_several_messages(h, mod):
 
 def test_fetch_claims_for_report_only_returns_that_report():
     a, b = save(status=bot.REPORT_POSTED), save(status=bot.REPORT_POSTED)
-    bot.save_claim(a, make_user(2), "one", bot.CLAIM_GOT_ITEM)
-    bot.save_claim(b, make_user(2), "two", bot.CLAIM_GOT_ITEM)
+    bot.save_claim(a, make_user(2), "one", bot.CLAIM_GOT_ITEM, enforce_limits=False)
+    bot.save_claim(b, make_user(2), "two", bot.CLAIM_GOT_ITEM, enforce_limits=False)
     assert [c["detail"] for c in bot.fetch_claims_for_report(a)] == ["one"]
 
 

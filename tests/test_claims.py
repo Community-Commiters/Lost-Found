@@ -1,6 +1,7 @@
 """Responses to published posts: claims, poster approval, contact sharing."""
 
 from telegram.error import Forbidden, TelegramError
+from datetime import timedelta
 
 import bot
 from tests.conftest import MOD_ID, make_user, save
@@ -21,6 +22,18 @@ async def test_claim_button_on_own_report(h, alice):
     report_id = save(status=POSTED)
     q = await h.press(alice, f"claim:{report_id}")
     assert q.answers[-1].text == "This is your own report."
+
+
+async def test_claim_button_cannot_interrupt_active_report(h, bob):
+    await h.command(bob, bot.start_lost)
+    messages_before = len(h.bot.to(bob.id))
+    report_id = save(status=POSTED)
+
+    q = await h.press(bob, f"claim:{report_id}")
+
+    assert "Finish your active report" in q.answers[-1].text
+    assert h.flow(bob).kind == bot.KIND_LOST
+    assert len(h.bot.to(bob.id)) == messages_before
 
 
 async def test_claim_button_opens_private_chat(h, bob):
@@ -135,6 +148,75 @@ async def test_claim_detail_must_be_text(h, bob):
     msg = await h.text(bob, "   ")
     assert msg.last == "Please send the item details as text."
     assert bot.CLAIM_KEY in h.user_data[bob.id]
+
+
+async def test_claim_detail_has_maximum_length(h, alice, bob):
+    report_id = save(status=POSTED)
+    await h.press(bob, f"claim_choice:{report_id}:got_item")
+    msg = await h.text(bob, "x" * (bot.MAX_CLAIM_DETAIL_LENGTH + 1))
+
+    assert "under 500 characters" in msg.last
+    assert bot.CLAIM_KEY in h.user_data[bob.id]
+    assert h.bot.to(alice.id) == []
+    assert bot.fetch_claims_for_report(report_id) == []
+
+
+async def test_claims_share_five_per_hour_and_sixty_second_cooldown(h, alice, bob, clock):
+    reports = [
+        save(status=POSTED) for _ in range(bot.CLAIMS_PER_HOUR + 1)
+    ]
+
+    for report_id in reports[:bot.CLAIMS_PER_HOUR]:
+        await h.press(bob, f"claim_choice:{report_id}:got_item")
+        await h.text(bob, "A distinctive scratch on the back")
+        clock.now += timedelta(seconds=61)
+
+    denied = await h.press(bob, f"claim:{reports[-1]}")
+    assert "at most 5 claims per hour" in denied.answers[-1].text
+
+
+async def test_claims_enforce_sixty_second_cooldown(h, alice, bob, clock):
+    first, second = save(status=POSTED), save(status=POSTED)
+    await h.press(bob, f"claim_choice:{first}:got_item")
+    await h.text(bob, "A distinctive scratch on the back")
+
+    denied = await h.press(bob, f"claim:{second}")
+    assert "wait at least 60 seconds" in denied.answers[-1].text
+
+    clock.now += timedelta(seconds=61)
+    allowed = await h.press(bob, f"claim:{second}")
+    assert allowed.answers[-1].text == "Check your private chat with the bot."
+
+
+async def test_found_claim_and_lost_item_response_share_one_limit(h, bob, clock):
+    found_report = save(status=POSTED)
+    lost_report = save(status=POSTED, kind=bot.KIND_LOST)
+    await h.press(bob, f"claim_choice:{found_report}:got_item")
+    await h.text(bob, "A distinctive scratch on the back")
+
+    denied = await h.press(bob, f"lost_response:{lost_report}")
+    assert "wait at least 60 seconds" in denied.answers[-1].text
+
+    clock.now += timedelta(seconds=61)
+    allowed = await h.press(bob, f"lost_response:{lost_report}")
+    assert allowed.answers[-1].text == "Check your private chat with the bot."
+    assert h.user_data[bob.id][bot.CLAIM_KEY] == (
+        lost_report,
+        bot.CLAIM_FOUND_ITEM,
+    )
+
+
+async def test_repeated_duplicate_claims_temporarily_block_user(h, bob):
+    report_id = save(status=POSTED)
+    await h.press(bob, f"claim_choice:{report_id}:got_item")
+    await h.text(bob, "A distinctive scratch on the back")
+
+    for _ in range(2):
+        denied = await h.press(bob, f"claim:{report_id}")
+        assert "already responded" in denied.answers[-1].text
+
+    blocked = await h.press(bob, f"claim:{report_id}")
+    assert "temporarily blocked" in blocked.answers[-1].text
 
 
 async def test_claim_detail_after_report_removed(h, bob):

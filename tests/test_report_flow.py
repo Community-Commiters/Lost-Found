@@ -1,6 +1,7 @@
 """End-to-end conversation for FOUND and LOST reports, plus edge cases."""
 
 import sqlite3
+from datetime import timedelta
 
 from telegram import ReplyKeyboardRemove
 from telegram.error import TelegramError
@@ -33,6 +34,16 @@ async def test_start_during_active_report_does_not_reset_it(h, alice):
     msg = await h.command(alice, bot.start)
     assert "still active" in msg.last
     assert h.flow(alice) is not None
+
+
+async def test_switching_report_kind_does_not_replace_active_flow(h, alice):
+    await h.command(alice, bot.start_found)
+    original = h.flow(alice)
+
+    msg = await h.command(alice, bot.start_lost)
+
+    assert h.flow(alice) is original
+    assert "already have an active report or claim" in msg.last
 
 
 async def test_cancel_command_clears_session(h, alice):
@@ -206,6 +217,15 @@ async def test_empty_answers_are_rejected(h, alice):
     assert "details of the place or person" in msg.last
 
 
+async def test_report_answers_have_maximum_length(h, alice):
+    await h.command(alice, bot.start_lost)
+    msg = await h.text(alice, "x" * (bot.MAX_REPORT_ANSWER_LENGTH + 1))
+
+    assert "under 500 characters" in msg.last
+    assert h.flow(alice).description == ""
+    assert h.flow(alice).step is Step.DESCRIPTION
+
+
 async def test_text_at_preview_and_button_only_steps(h, alice):
     await h.command(alice, bot.start_found)
     h.flow(alice).step = Step.PREVIEW
@@ -273,7 +293,7 @@ async def test_double_tap_submit_creates_one_report(h, alice):
 async def test_submit_database_error_keeps_answers(h, alice, monkeypatch):
     await ready_to_submit(h, alice)
 
-    def broken(*args):
+    def broken(*args, **kwargs):
         raise sqlite3.OperationalError("disk I/O error")
 
     monkeypatch.setattr(bot, "save_report", broken)
@@ -287,6 +307,45 @@ async def test_submit_tolerates_button_removal_error(h, alice):
     await ready_to_submit(h, alice)
     q = await h.press(alice, bot.CB_PUBLISH, edit_error=TelegramError("gone"))
     assert "sent to the moderators" in q.message.last
+
+
+async def test_report_submissions_are_limited_to_three_per_hour(h, alice, clock):
+    for _ in range(bot.REPORTS_PER_HOUR):
+        await ready_to_submit(h, alice)
+        await h.press(alice, bot.CB_PUBLISH)
+        clock.now += timedelta(seconds=61)
+
+    msg = await h.command(alice, bot.start_lost)
+    assert "at most 3 reports per hour" in msg.last
+    assert h.flow(alice) is None
+
+
+async def test_report_flows_enforce_sixty_second_cooldown(h, alice, clock):
+    await ready_to_submit(h, alice)
+    await h.press(alice, bot.CB_PUBLISH)
+    clock.now += timedelta(seconds=30)
+
+    denied = await h.command(alice, bot.start_lost)
+    assert "wait at least 60 seconds" in denied.last
+    assert h.flow(alice) is None
+
+    clock.now += timedelta(seconds=31)
+    await h.command(alice, bot.start_lost)
+    assert h.flow(alice).kind == bot.KIND_LOST
+
+
+async def test_repeated_report_limit_violations_temporarily_block_user(h, alice, clock):
+    for _ in range(bot.REPORTS_PER_HOUR):
+        await ready_to_submit(h, alice)
+        await h.press(alice, bot.CB_PUBLISH)
+        clock.now += timedelta(seconds=61)
+
+    for _ in range(bot.VIOLATIONS_BEFORE_BLOCK - 1):
+        await h.command(alice, bot.start_lost)
+    blocked = await h.command(alice, bot.start_lost)
+
+    assert "temporarily blocked" in blocked.last
+    assert h.flow(alice) is None
 
 
 async def test_submit_without_moderators_publishes_inside_window(h, alice, no_moderators):

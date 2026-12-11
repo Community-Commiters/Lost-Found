@@ -10,6 +10,7 @@ approve before any contact details are shared.
 from __future__ import annotations
 
 import logging
+import math
 import os
 import sqlite3
 from contextlib import contextmanager
@@ -95,7 +96,15 @@ DATABASE_FILE = "lost_found.db"
 
 MAX_CAPTION_LENGTH = 1024  # Telegram limit for photo captions.
 MAX_ANNOUNCEMENT_LENGTH = 4000  # Telegram limit is 4096; keep a safety margin.
+MAX_REPORT_ANSWER_LENGTH = 500
+MAX_CLAIM_DETAIL_LENGTH = 500
 MIN_PHONE_LENGTH = 5
+REPORTS_PER_HOUR = 3
+CLAIMS_PER_HOUR = 5
+SUBMISSION_COOLDOWN = timedelta(seconds=60)
+RATE_LIMIT_WINDOW = timedelta(hours=1)
+VIOLATIONS_BEFORE_BLOCK = 3
+TEMPORARY_BLOCK_DURATION = timedelta(hours=1)
 
 logging.basicConfig(
     format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
@@ -141,7 +150,10 @@ CLAIM_NOTIFICATION_FAILED = "notification_failed"
 
 # Keys in context.user_data
 FLOW_KEY = "report_flow"
+REPORT_RESERVATION_KEY = "report_rate_reservation"
 CLAIM_KEY = "pending_claim"
+CLAIM_PROMPT_KEY = "claim_prompt_report_id"
+CLAIM_RESERVATION_KEY = "claim_rate_reservation"
 REJECT_KEY = "rejecting_report"  # A moderator is typing a rejection reason.
 
 # Reply-keyboard buttons
@@ -298,9 +310,16 @@ def get_flow(context: ContextTypes.DEFAULT_TYPE) -> Optional[ReportFlow]:
     return context.user_data.get(FLOW_KEY)
 
 
+def has_active_report(context: ContextTypes.DEFAULT_TYPE) -> bool:
+    return bool(get_flow(context) or context.user_data.get(REPORT_RESERVATION_KEY))
+
+
 def clear_session(context: ContextTypes.DEFAULT_TYPE) -> None:
     context.user_data.pop(FLOW_KEY, None)
+    context.user_data.pop(REPORT_RESERVATION_KEY, None)
     context.user_data.pop(CLAIM_KEY, None)
+    context.user_data.pop(CLAIM_PROMPT_KEY, None)
+    context.user_data.pop(CLAIM_RESERVATION_KEY, None)
     context.user_data.pop(REJECT_KEY, None)
 
 
@@ -403,8 +422,30 @@ CLAIMS_SCHEMA = """
         claim_type TEXT NOT NULL DEFAULT 'contact_poster',
         status TEXT NOT NULL DEFAULT 'pending',
         poster_message_id INTEGER,
-        FOREIGN KEY (report_id) REFERENCES reports(id)
+        FOREIGN KEY (report_id) REFERENCES reports(id),
+        UNIQUE (report_id, claimant_id)
     )
+"""
+
+SPAM_PROTECTION_SCHEMA = """
+    CREATE TABLE IF NOT EXISTS rate_limit_events (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id INTEGER NOT NULL,
+        action TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        is_violation INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE INDEX IF NOT EXISTS idx_rate_limit_user_action_time
+        ON rate_limit_events(user_id, action, created_at);
+    CREATE TABLE IF NOT EXISTS user_restrictions (
+        user_id INTEGER PRIMARY KEY,
+        blocked_until TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS claim_keys (
+        report_id INTEGER NOT NULL,
+        claimant_id INTEGER NOT NULL,
+        PRIMARY KEY (report_id, claimant_id)
+    );
 """
 
 # Columns added to databases created by older versions of the bot.
@@ -478,6 +519,23 @@ def init_db() -> None:
         add_missing_columns(db, "reports", REPORT_MIGRATIONS)
         db.execute(CLAIMS_SCHEMA)
         add_missing_columns(db, "claims", CLAIM_MIGRATIONS)
+        db.executescript(SPAM_PROTECTION_SCHEMA)
+        db.execute(
+            "INSERT OR IGNORE INTO claim_keys (report_id, claimant_id) "
+            "SELECT report_id, claimant_id FROM claims"
+        )
+        try:
+            db.execute(
+                "CREATE UNIQUE INDEX IF NOT EXISTS idx_claims_report_claimant "
+                "ON claims(report_id, claimant_id)"
+            )
+        except sqlite3.IntegrityError:
+            # Keep legacy duplicate history intact; claim_keys still prevents
+            # any additional duplicate claims from being submitted.
+            logger.warning(
+                "Legacy duplicate claims found; enforcing new claim uniqueness "
+                "through claim_keys."
+            )
 
 
 def insert_row(db: sqlite3.Connection, table: str, values: dict) -> int:
@@ -551,12 +609,205 @@ def build_report_values(flow: ReportFlow, user, created_at: str) -> dict:
     return values
 
 
-def save_report(flow: ReportFlow, user, created_at: str) -> int:
+class UserSubmissionLimited(Exception):
+    """A user is temporarily over the report or claim submission limit."""
+
+
+class DuplicateClaim(Exception):
+    """The same Telegram user has already claimed this report."""
+
+
+def _rate_limit_policy(action: str) -> tuple[int, str]:
+    if action == "report":
+        return REPORTS_PER_HOUR, "report"
+    return CLAIMS_PER_HOUR, "claim"
+
+
+def _now_utc() -> datetime:
+    return now_local().astimezone(timezone.utc)
+
+
+def _iso_utc(moment: datetime) -> str:
+    return moment.astimezone(timezone.utc).isoformat(timespec="seconds")
+
+
+def _format_wait(seconds: float) -> str:
+    total_minutes = max(1, math.ceil(seconds / 60))
+    if total_minutes < 60:
+        return f"{total_minutes} minute{'s' if total_minutes != 1 else ''}"
+    hours, minutes = divmod(total_minutes, 60)
+    if not minutes:
+        return f"{hours} hour{'s' if hours != 1 else ''}"
+    return (
+        f"{hours} hour{'s' if hours != 1 else ''} and "
+        f"{minutes} minute{'s' if minutes != 1 else ''}"
+    )
+
+
+def _record_rate_violation(
+    db: sqlite3.Connection, user_id: int, action: str, now: datetime
+) -> Optional[datetime]:
+    now_text = _iso_utc(now)
+    restriction = db.execute(
+        "SELECT blocked_until FROM user_restrictions WHERE user_id = ?",
+        (user_id,),
+    ).fetchone()
+    if restriction and restriction["blocked_until"] > now_text:
+        return from_db_time(restriction["blocked_until"])
+
+    window_start = _iso_utc(now - RATE_LIMIT_WINDOW)
+    db.execute(
+        "INSERT INTO rate_limit_events (user_id, action, created_at, is_violation) "
+        "VALUES (?, ?, ?, 1)",
+        (user_id, action, now_text),
+    )
+    db.execute(
+        "DELETE FROM rate_limit_events WHERE created_at < ?", (window_start,)
+    )
+    violations = db.execute(
+        "SELECT COUNT(*) FROM rate_limit_events "
+        "WHERE user_id = ? AND is_violation = 1 AND created_at >= ?",
+        (user_id, window_start),
+    ).fetchone()[0]
+    if violations >= VIOLATIONS_BEFORE_BLOCK:
+        blocked_until = now + TEMPORARY_BLOCK_DURATION
+        db.execute(
+            "INSERT INTO user_restrictions (user_id, blocked_until) VALUES (?, ?) "
+            "ON CONFLICT(user_id) DO UPDATE SET blocked_until = excluded.blocked_until",
+            (user_id, _iso_utc(blocked_until)),
+        )
+        return blocked_until
+    return None
+
+
+def _rate_limit_error(
+    db: sqlite3.Connection, user_id: int, action: str, now: datetime
+) -> Optional[UserSubmissionLimited]:
+    now_text = _iso_utc(now)
+    restriction = db.execute(
+        "SELECT blocked_until FROM user_restrictions WHERE user_id = ?",
+        (user_id,),
+    ).fetchone()
+    if restriction and restriction["blocked_until"] > now_text:
+        until = from_db_time(restriction["blocked_until"])
+        wait = _format_wait((until - now).total_seconds()) if until else "1 hour"
+        return UserSubmissionLimited(
+            f"Submissions are temporarily blocked for your account. Please try again in {wait}."
+        )
+
+    max_count, label = _rate_limit_policy(action)
+    window_start = _iso_utc(now - RATE_LIMIT_WINDOW)
+    db.execute(
+        "DELETE FROM rate_limit_events WHERE created_at < ?", (window_start,)
+    )
+    rows = db.execute(
+        "SELECT created_at FROM rate_limit_events "
+        "WHERE user_id = ? AND action = ? AND is_violation = 0 "
+        "AND created_at >= ? ORDER BY created_at",
+        (user_id, action, window_start),
+    ).fetchall()
+    retry_at = None
+    reason = ""
+    if len(rows) >= max_count:
+        oldest = from_db_time(rows[0]["created_at"])
+        retry_at = oldest + RATE_LIMIT_WINDOW if oldest else now + RATE_LIMIT_WINDOW
+        reason = f"You can submit at most {max_count} {label}s per hour."
+    elif rows:
+        last = from_db_time(rows[-1]["created_at"])
+        if last and now - last < SUBMISSION_COOLDOWN:
+            retry_at = last + SUBMISSION_COOLDOWN
+            reason = "Please wait at least 60 seconds between submissions."
+
+    if retry_at is None:
+        return None
+
+    blocked_until = _record_rate_violation(db, user_id, action, now)
+    if blocked_until:
+        return UserSubmissionLimited(
+            "Submissions are temporarily blocked for your account after repeated "
+            "rate-limit violations. Please try again in 1 hour."
+        )
+    wait = _format_wait((retry_at - now).total_seconds())
+    return UserSubmissionLimited(f"{reason} Please try again in {wait}.")
+
+
+def _claim_duplicate_error(
+    db: sqlite3.Connection, report_id: int, claimant_id: int, now: datetime
+) -> Optional[Exception]:
+    row = db.execute(
+        "SELECT 1 FROM claim_keys WHERE report_id = ? AND claimant_id = ?",
+        (report_id, claimant_id),
+    ).fetchone()
+    if not row:
+        return None
+    blocked_until = _record_rate_violation(db, claimant_id, "claim", now)
+    if blocked_until:
+        wait = _format_wait((blocked_until - now).total_seconds())
+        return UserSubmissionLimited(
+            "Submissions are temporarily blocked for your account after repeated "
+            f"rate-limit violations. Please try again in {wait}."
+        )
+    return DuplicateClaim("You have already responded to this announcement.")
+
+
+def check_submission_allowed(
+    user_id: int,
+    action: str,
+    report_id: Optional[int] = None,
+    *,
+    reserve: bool = False,
+) -> None:
+    """Check a limit before starting a flow and optionally reserve its quota."""
+    error = None
     with db_session() as db:
-        return insert_row(db, "reports", build_report_values(flow, user, created_at))
+        db.execute("BEGIN IMMEDIATE")
+        now = _now_utc()
+        if action == "claim" and report_id is not None:
+            error = _claim_duplicate_error(db, report_id, user_id, now)
+        if error is None:
+            error = _rate_limit_error(db, user_id, action, now)
+        if error is None and reserve:
+            db.execute(
+                "INSERT INTO rate_limit_events "
+                "(user_id, action, created_at, is_violation) VALUES (?, ?, ?, 0)",
+                (user_id, action, _iso_utc(now)),
+            )
+    if error:
+        raise error
 
 
-def save_claim(report_id: int, claimant, detail: str, claim_type: str) -> int:
+def save_report(
+    flow: ReportFlow, user, created_at: str, *, enforce_limits: bool = True
+) -> int:
+    error = None
+    report_id = None
+    with db_session() as db:
+        if enforce_limits:
+            db.execute("BEGIN IMMEDIATE")
+            error = _rate_limit_error(db, user.id, "report", _now_utc())
+        if error is None:
+            report_id = insert_row(
+                db, "reports", build_report_values(flow, user, created_at)
+            )
+            if enforce_limits:
+                db.execute(
+                    "INSERT INTO rate_limit_events "
+                    "(user_id, action, created_at, is_violation) VALUES (?, 'report', ?, 0)",
+                    (user.id, _iso_utc(_now_utc())),
+                )
+    if error:
+        raise error
+    return report_id
+
+
+def save_claim(
+    report_id: int,
+    claimant,
+    detail: str,
+    claim_type: str,
+    *,
+    enforce_limits: bool = True,
+) -> int:
     values = {
         "report_id": report_id,
         "claimant_id": claimant.id,
@@ -567,8 +818,30 @@ def save_claim(report_id: int, claimant, detail: str, claim_type: str) -> int:
         "status": CLAIM_PENDING,
         "poster_message_id": None,
     }
+    error = None
+    claim_id = None
     with db_session() as db:
-        return insert_row(db, "claims", values)
+        if enforce_limits:
+            db.execute("BEGIN IMMEDIATE")
+            now = _now_utc()
+            error = _claim_duplicate_error(db, report_id, claimant.id, now)
+            if error is None:
+                error = _rate_limit_error(db, claimant.id, "claim", now)
+        if error is None:
+            db.execute(
+                "INSERT INTO claim_keys (report_id, claimant_id) VALUES (?, ?)",
+                (report_id, claimant.id),
+            )
+            claim_id = insert_row(db, "claims", values)
+            if enforce_limits:
+                db.execute(
+                    "INSERT INTO rate_limit_events "
+                    "(user_id, action, created_at, is_violation) VALUES (?, 'claim', ?, 0)",
+                    (claimant.id, _iso_utc(_now_utc())),
+                )
+    if error:
+        raise error
+    return claim_id
 
 
 def fetch_report(report_id: int) -> Optional[sqlite3.Row]:
@@ -1057,6 +1330,22 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
 async def start_report(update: Update, context, kind: str) -> None:
     user = update.effective_user
     chat_id = update.effective_chat.id
+    if (
+        has_active_report(context)
+        or context.user_data.get(CLAIM_KEY)
+        or context.user_data.get(CLAIM_PROMPT_KEY)
+    ):
+        await update.effective_message.reply_text(
+            "You already have an active report or claim. Finish it or use /cancel "
+            "before starting another."
+        )
+        return
+    try:
+        check_submission_allowed(user.id, "report", reserve=True)
+    except UserSubmissionLimited as error:
+        await update.effective_message.reply_text(str(error))
+        return
+
     flow = ReportFlow(
         kind=kind,
         step=Step.PHOTO if kind == KIND_FOUND else Step.DESCRIPTION,
@@ -1064,6 +1353,7 @@ async def start_report(update: Update, context, kind: str) -> None:
         username=telegram_username(user),
     )
     context.user_data[FLOW_KEY] = flow
+    context.user_data[REPORT_RESERVATION_KEY] = True
 
     await context.bot.send_message(
         chat_id=chat_id,
@@ -1223,6 +1513,13 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await message.reply_text(
             "Choose FOUND or LOST below, or use /start to show the menu.",
             reply_markup=main_keyboard(),
+        )
+        return
+
+    if len(text) > MAX_REPORT_ANSWER_LENGTH:
+        await message.reply_text(
+            f"That answer is too long. Please keep it under "
+            f"{MAX_REPORT_ANSWER_LENGTH} characters."
         )
         return
 
@@ -1422,7 +1719,16 @@ async def on_publish(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     created_at = datetime.now().isoformat(timespec="seconds")
     try:
-        report_id = save_report(flow, query.from_user, created_at)
+        report_id = save_report(
+            flow,
+            query.from_user,
+            created_at,
+            enforce_limits=not context.user_data.get(REPORT_RESERVATION_KEY),
+        )
+    except UserSubmissionLimited as error:
+        flow.step = Step.PREVIEW
+        await query.message.reply_text(str(error))
+        return
     except sqlite3.Error as error:
         flow.step = Step.PREVIEW
         logger.exception("Database error while saving %s report", flow.kind)
@@ -1434,6 +1740,7 @@ async def on_publish(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
 
     context.user_data.pop(FLOW_KEY, None)
+    context.user_data.pop(REPORT_RESERVATION_KEY, None)
     try:
         await query.edit_message_reply_markup(reply_markup=None)
     except TelegramError:
@@ -1984,10 +2291,29 @@ async def on_claim_button(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     report = fetch_posted_report(report_id)
     if not report:
+        context.user_data.pop(CLAIM_PROMPT_KEY, None)
+        context.user_data.pop(CLAIM_RESERVATION_KEY, None)
         await query.answer("This announcement is no longer available.", show_alert=True)
         return
     if report["user_id"] == claimant.id:
         await query.answer("This is your own report.", show_alert=True)
+        return
+    if has_active_report(context):
+        await query.answer(
+            "Finish your active report or use /cancel before starting a claim.",
+            show_alert=True,
+        )
+        return
+    if context.user_data.get(CLAIM_KEY) or context.user_data.get(CLAIM_PROMPT_KEY):
+        await query.answer(
+            "You already have a claim in progress. Finish it or use /cancel first.",
+            show_alert=True,
+        )
+        return
+    try:
+        check_submission_allowed(claimant.id, "claim", report_id)
+    except (UserSubmissionLimited, DuplicateClaim) as error:
+        await query.answer(str(error), show_alert=True)
         return
 
     try:
@@ -2021,6 +2347,13 @@ async def on_claim_button(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
         return
 
+    try:
+        check_submission_allowed(claimant.id, "claim", report_id, reserve=True)
+    except (UserSubmissionLimited, DuplicateClaim) as error:
+        await query.answer(str(error), show_alert=True)
+        return
+    context.user_data[CLAIM_PROMPT_KEY] = report_id
+    context.user_data[CLAIM_RESERVATION_KEY] = True
     await query.answer("Check your private chat with the bot.")
 
 
@@ -2038,6 +2371,23 @@ async def on_lost_response_button(update: Update, context: ContextTypes.DEFAULT_
         return
     if report["user_id"] == finder.id:
         await query.answer("This is your own report.", show_alert=True)
+        return
+    if has_active_report(context):
+        await query.answer(
+            "Finish your active report or use /cancel before starting a claim.",
+            show_alert=True,
+        )
+        return
+    if context.user_data.get(CLAIM_KEY) or context.user_data.get(CLAIM_PROMPT_KEY):
+        await query.answer(
+            "You already have a claim in progress. Finish it or use /cancel first.",
+            show_alert=True,
+        )
+        return
+    try:
+        check_submission_allowed(finder.id, "claim", report_id)
+    except (UserSubmissionLimited, DuplicateClaim) as error:
+        await query.answer(str(error), show_alert=True)
         return
 
     try:
@@ -2067,7 +2417,13 @@ async def on_lost_response_button(update: Update, context: ContextTypes.DEFAULT_
         )
         return
 
+    try:
+        check_submission_allowed(finder.id, "claim", report_id, reserve=True)
+    except (UserSubmissionLimited, DuplicateClaim) as error:
+        await query.answer(str(error), show_alert=True)
+        return
     context.user_data[CLAIM_KEY] = PendingClaim(report_id, CLAIM_FOUND_ITEM)
+    context.user_data[CLAIM_RESERVATION_KEY] = True
     await query.answer("Check your private chat with the bot.")
 
 
@@ -2078,15 +2434,46 @@ async def on_claim_choice(update: Update, context: ContextTypes.DEFAULT_TYPE):
     report_id = int(context.match.group(1))
     claim_type = context.match.group(2)
 
+    if has_active_report(context):
+        await query.answer(
+            "Finish your active report or use /cancel before starting a claim.",
+            show_alert=True,
+        )
+        return
+
+    pending = context.user_data.get(CLAIM_KEY)
+    if pending:
+        await query.answer(
+            "You already have a claim in progress. Finish it or use /cancel first.",
+            show_alert=True,
+        )
+        return
+    prompt_report_id = context.user_data.get(CLAIM_PROMPT_KEY)
+    if prompt_report_id is not None and prompt_report_id != report_id:
+        await query.answer("This claim option is no longer active.", show_alert=True)
+        return
+
     report = fetch_posted_report(report_id)
     if not report:
+        context.user_data.pop(CLAIM_PROMPT_KEY, None)
+        context.user_data.pop(CLAIM_RESERVATION_KEY, None)
         await query.answer("This announcement is no longer available.", show_alert=True)
         return
     if report["user_id"] == claimant.id:
         await query.answer("This is your own report.", show_alert=True)
         return
+    if prompt_report_id is None:
+        try:
+            check_submission_allowed(
+                claimant.id, "claim", report_id, reserve=True
+            )
+        except (UserSubmissionLimited, DuplicateClaim) as error:
+            await query.answer(str(error), show_alert=True)
+            return
 
     context.user_data[CLAIM_KEY] = PendingClaim(report_id, claim_type)
+    context.user_data.pop(CLAIM_PROMPT_KEY, None)
+    context.user_data[CLAIM_RESERVATION_KEY] = True
 
     try:
         await query.edit_message_reply_markup(reply_markup=None)
@@ -2175,18 +2562,42 @@ async def receive_claim_detail(update: Update, context: ContextTypes.DEFAULT_TYP
     if not detail:
         await message.reply_text("Please send the item details as text.")
         return
+    if len(detail) > MAX_CLAIM_DETAIL_LENGTH:
+        await message.reply_text(
+            f"Please keep the item details under {MAX_CLAIM_DETAIL_LENGTH} characters."
+        )
+        return
 
     report = fetch_posted_report(pending.report_id)
     if not report:
         context.user_data.pop(CLAIM_KEY, None)
+        context.user_data.pop(CLAIM_RESERVATION_KEY, None)
         await message.reply_text(
             "Sorry, that announcement is no longer available.",
             reply_markup=main_keyboard(),
         )
         return
 
-    claim_id = save_claim(pending.report_id, claimant, detail, pending.claim_type)
+    try:
+        claim_id = save_claim(
+            pending.report_id,
+            claimant,
+            detail,
+            pending.claim_type,
+            enforce_limits=not context.user_data.get(CLAIM_RESERVATION_KEY),
+        )
+    except UserSubmissionLimited as error:
+        await message.reply_text(str(error))
+        return
+    except DuplicateClaim as error:
+        context.user_data.pop(CLAIM_KEY, None)
+        context.user_data.pop(CLAIM_RESERVATION_KEY, None)
+        await message.reply_text(
+            str(error), reply_markup=main_keyboard()
+        )
+        return
     context.user_data.pop(CLAIM_KEY, None)
+    context.user_data.pop(CLAIM_RESERVATION_KEY, None)
 
     await message.reply_text(
         "Thank you. Your details have been sent privately to the person who "

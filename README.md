@@ -55,6 +55,15 @@ The bot creates `lost_found.db` automatically in the same folder.
 
 Use `/search` and choose a common location to view up to ten recent published reports there. Search results show item details but never include the reporter's contact information. Reports awaiting moderation are not visible.
 
+## Spam prevention
+
+The bot allows up to three FOUND/LOST report flows and five claim flows per
+user in a rolling hour, with at least 60 seconds between starting flows. A user is
+temporarily blocked from submitting after three rate-limit violations in an
+hour. A user can claim a given report only once; claim details and report
+answers are limited to 500 characters. These limits are stored in SQLite and
+apply to both FOUND and LOST claim flows.
+
 ## Tests
 
 ```

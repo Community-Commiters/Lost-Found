@@ -281,7 +281,9 @@ def save(flow=None, user=None, status=None, **flow_overrides):
     """Save a report directly; optionally force its status."""
     flow = flow or make_flow(**flow_overrides)
     user = user or make_user(flow.user_id, (flow.username or "").lstrip("@") or None)
-    report_id = bot.save_report(flow, user, "2026-11-20T12:00:00")
+    report_id = bot.save_report(
+        flow, user, "2026-11-20T12:00:00", enforce_limits=False
+    )
     if status:
         with bot.db_session() as conn:
             conn.execute("UPDATE reports SET status = ? WHERE id = ?", (status, report_id))

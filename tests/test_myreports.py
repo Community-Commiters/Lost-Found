@@ -21,7 +21,9 @@ def test_fetch_user_reports_returns_only_callers_latest_ten(alice):
             handoff_detail="",
             contact_type=bot.CONTACT_BOT,
         )
-        bot.save_report(flow, alice, f"2026-11-20T12:{index:02d}:00")
+        bot.save_report(
+            flow, alice, f"2026-11-20T12:{index:02d}:00", enforce_limits=False
+        )
 
     other = bot.ReportFlow(
         kind=bot.KIND_LOST,
@@ -35,7 +37,12 @@ def test_fetch_user_reports_returns_only_callers_latest_ten(alice):
         handoff_detail="",
         contact_type=bot.CONTACT_BOT,
     )
-    bot.save_report(other, SimpleNamespace(id=2, username="bob"), "2026-11-20T13:00:00")
+    bot.save_report(
+        other,
+        SimpleNamespace(id=2, username="bob"),
+        "2026-11-20T13:00:00",
+        enforce_limits=False,
+    )
 
     reports = fetch_user_reports(alice.id)
     assert len(reports) == 10
@@ -86,6 +93,7 @@ def test_myreports_sends_only_current_users_reports(alice):
         ),
         alice,
         "2026-11-20T12:00:00",
+        enforce_limits=False,
     )
 
     class Message:
