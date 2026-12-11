@@ -9,6 +9,8 @@ import bot
 
 SEARCH_CALLBACK_PREFIX = "search_location"
 SEARCH_RESULT_LIMIT = 10
+OTHER_CALLBACK_VALUE = "other"
+OTHER_PLACES_LABEL = "Other places"
 SEARCHABLE_LOCATIONS = tuple(
     location for location in bot.FOUND_LOCATIONS if location != bot.OTHER_LOCATION
 )
@@ -20,6 +22,13 @@ def location_keyboard() -> InlineKeyboardMarkup:
         for index, location in enumerate(SEARCHABLE_LOCATIONS)
     ]
     rows = [buttons[index:index + 2] for index in range(0, len(buttons), 2)]
+    # Reports whose place was typed manually are stored as OTHER_LOCATION.
+    rows.append([
+        InlineKeyboardButton(
+            OTHER_PLACES_LABEL,
+            callback_data=f"{SEARCH_CALLBACK_PREFIX}:{OTHER_CALLBACK_VALUE}",
+        )
+    ])
     return InlineKeyboardMarkup(rows)
 
 
@@ -63,9 +72,14 @@ async def on_location_chosen(update: Update, context: ContextTypes.DEFAULT_TYPE)
     query = update.callback_query
     await query.answer()
 
+    choice = context.match.group(1)
+    if choice == OTHER_CALLBACK_VALUE:
+        reports = fetch_posted_reports(bot.OTHER_LOCATION)
+        await query.message.reply_text(format_search_results(OTHER_PLACES_LABEL, reports))
+        return
+
     try:
-        index = int(context.match.group(1))
-        location = SEARCHABLE_LOCATIONS[index]
+        location = SEARCHABLE_LOCATIONS[int(choice)]
     except (IndexError, TypeError, ValueError):
         await query.message.reply_text("Invalid location selection.")
         return
@@ -75,4 +89,4 @@ async def on_location_chosen(update: Update, context: ContextTypes.DEFAULT_TYPE)
 
 
 def callback_route():
-    return rf"^{SEARCH_CALLBACK_PREFIX}:(\d+)$", on_location_chosen
+    return rf"^{SEARCH_CALLBACK_PREFIX}:(\d+|{OTHER_CALLBACK_VALUE})$", on_location_chosen
