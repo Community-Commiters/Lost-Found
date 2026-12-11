@@ -2764,7 +2764,7 @@ async def publish_bot_commands(application: Application) -> None:
 def main() -> None:
     init_db()
 
-    app = Application.builder().token(BOT_TOKEN).post_init(publish_bot_commands).build()
+    app = Application.builder().token(BOT_TOKEN).build()
 
     app.add_handler(CommandHandler("start", start))
     app.add_handler(CommandHandler("help", help_command))
@@ -2780,6 +2780,7 @@ def main() -> None:
     # then register the same commands.
     from location_search import callback_route as search_callback_route
     from location_search import search_command
+    from myreports import callback_route as myreports_callback_route
     from myreports import myreports_command
 
     app.add_handler(CommandHandler("myreports", myreports_command))
@@ -2789,6 +2790,8 @@ def main() -> None:
         app.add_handler(CallbackQueryHandler(callback, pattern=pattern))
     search_pattern, search_callback = search_callback_route()
     app.add_handler(CallbackQueryHandler(search_callback, pattern=search_pattern))
+    myreports_pattern, myreports_callback = myreports_callback_route()
+    app.add_handler(CallbackQueryHandler(myreports_callback, pattern=myreports_pattern))
     app.add_handler(CallbackQueryHandler(on_unknown_button))  # Fallback.
 
     app.add_handler(MessageHandler(filters.PHOTO, handle_photo))
