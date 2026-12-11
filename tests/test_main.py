@@ -32,6 +32,9 @@ def install(monkeypatch, app):
         def token(self, value):
             tokens.append(value)
             return self
+        def post_init(self, callback):
+            app.post_init_callback = callback
+            return self
 
         def build(self):
             return app
@@ -46,6 +49,7 @@ def test_main_registers_every_handler_and_the_scheduler(monkeypatch):
     bot.main()
 
     assert tokens == [bot.BOT_TOKEN]
+    assert app.post_init_callback is bot.publish_bot_commands
     commands = sorted(c for h in app.handlers if isinstance(h, CommandHandler) for c in h.commands)
     assert commands == ["cancel", "claims", "found", "help", "lost", "myreports", "pending", "remove", "search", "start"]
     callbacks = [h for h in app.handlers if isinstance(h, CallbackQueryHandler)]
