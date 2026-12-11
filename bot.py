@@ -2764,7 +2764,7 @@ async def publish_bot_commands(application: Application) -> None:
 def main() -> None:
     init_db()
 
-    app = Application.builder().token(BOT_TOKEN).build()
+    app = Application.builder().token(BOT_TOKEN).post_init(publish_bot_commands).build()
 
     app.add_handler(CommandHandler("start", start))
     app.add_handler(CommandHandler("help", help_command))

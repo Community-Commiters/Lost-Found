@@ -99,7 +99,7 @@ def test_myreports_sends_only_current_users_reports(alice):
     class Message:
         replies = []
 
-        async def reply_text(self, text):
+        async def reply_text(self, text, **kwargs):
             self.replies.append(text)
 
     message = Message()
