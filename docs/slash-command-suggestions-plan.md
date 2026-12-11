@@ -1,7 +1,7 @@
 # Slash-command suggestions: pre-implementation plan
 
 Planning recorded before changes to bot.py or tests.
-Implementation start (UTC): 
+Implementation start (UTC):
 2026-12-11 09:50:09 UTC
 
 ## Weakness and criteria
