@@ -28,9 +28,6 @@ from telegram import (
     ReplyKeyboardMarkup,
     ReplyKeyboardRemove,
     Update,
-    BotCommand,
-    BotCommandScopeChat,
-    BotCommandScopeDefault,
 )
 from telegram.error import Forbidden, TelegramError
 from telegram.ext import (
@@ -2730,36 +2727,6 @@ CALLBACK_ROUTES = [
     ),
 ]
 
-async def publish_bot_commands(application: Application) -> None:
-    """Publish public commands and private-chat overrides for moderators."""
-    public_commands = [
-        BotCommand("start", "Start the bot"),
-        BotCommand("help", "Display help information"),
-        BotCommand("found", "Report a found item"),
-        BotCommand("lost", "Report a lost item"),
-        BotCommand("cancel", "Cancel current operation"),
-        BotCommand("myreports", "View your reports"),
-        BotCommand("search", "Search reports by location"),
-    ]
-    moderator_commands = public_commands + [
-        BotCommand("pending", "View pending reports"),
-        BotCommand("remove", "Remove a report"),
-        BotCommand("claims", "Manage claims"),
-    ]
-
-    await application.bot.set_my_commands(
-        public_commands, scope=BotCommandScopeDefault()
-    )
-    for moderator_id in sorted(MODERATOR_IDS):
-        try:
-            await application.bot.set_my_commands(
-                moderator_commands, scope=BotCommandScopeChat(chat_id=moderator_id)
-            )
-        except TelegramError:
-            logger.warning(
-                "Could not publish commands for moderator %s", moderator_id,
-                exc_info=True,
-            )
 
 def main() -> None:
     init_db()
